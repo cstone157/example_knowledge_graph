@@ -1,133 +1,145 @@
-name: example-knowledge-graph
-
 x-airflow-common: &airflow-common
   build:
-    context: ./airflow
+    context: .
+    dockerfile: ./airflow/dockerfile
   environment: &airflow-common-env
-    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
-    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
     AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
-    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow@postgres/airflow
-    AIRFLOW__CELERY__BROKER_URL: redis://:@redis:6379/0
-    AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "true"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Pre-configure the Airflow Neo4j connection (accessible via conn_id="neo4j_default")
+    AIRFLOW_CONN_NEO4J_DEFAULT: neo4j://neo4j:neo4jpassword@neo4j:7687
   volumes:
-    - ./airflow/dags:/opt/airflow/dags
     - airflow-logs:/opt/airflow/logs
-    - ./airflow/plugins:/opt/airflow/plugins
-  user: "{UID:1000}:{GID:1000}"
   depends_on:
     postgres:
-      condition: service_healthy
-    redis:
       condition: service_healthy
 
 services:
   postgres:
-    image: postgres:15
+    image: postgres:16-alpine
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
       POSTGRES_DB: airflow
     volumes:
-      - postgres-db-volume:/var/lib/postgresql/data
+      - postgres-db:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      test: ["CMD", "pg_isready", "-U", "airflow"]
       interval: 10s
-      timeout: 5s
       retries: 5
+      start_period: 5s
     restart: unless-stopped
 
-  redis:
-    image: redis:7
+  neo4j:
+    image: neo4j:5-community
+    ports:
+      - "7474:7474" # Neo4j Browser (HTTP)
+      - "7687:7687" # Bolt protocol (used by Airflow)
+    environment:
+      NEO4J_AUTH: neo4j/neo4jpassword
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 15s
     restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com \
+          --password admin || true
+    restart: "no"
 
   airflow-webserver:
     <<: *airflow-common
     command: webserver
     ports:
       - "8080:8080"
+    volumes:
+      - airflow-dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
       interval: 30s
       timeout: 10s
       retries: 5
+      start_period: 30s
     restart: unless-stopped
 
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
-    restart: unless-stopped
-
-  airflow-worker:
-    <<: *airflow-common
-    command: celery worker
-    restart: unless-stopped
-
-  airflow-triggerer:
-    <<: *airflow-common
-    command: triggerer
-    restart: unless-stopped
-
-  airflow-init:
-    <<: *airflow-common
-    entrypoint: /bin/bash
-    command:
-      - -c
-      - |
-        airflow db migrate
-        airflow users create \
-          --username admin \
-          --password admin \
-          --firstname Admin \
-          --lastname User \
-          --role Admin \
-          --email admin@example.com || true
-    restart: "no"
-
-  neo4j:
-    image: neo4j:5.26-community
     environment:
-      NEO4J_AUTH: neo4j/neo4j-password
-    ports:
-      - "7474:7474"
-      - "7687:7687"
+      <<: *airflow-common-env
+      # Enable Git DAG syncing on the scheduler
+      GIT_SYNC_REPO: ${GIT_SYNC_REPO:-https://github.com/your-org/your-dags-repo.git}
+      GIT_SYNC_BRANCH: ${GIT_SYNC_BRANCH:-main}
+      GIT_SYNC_DEST: /opt/airflow/dags/git-repo
+      GIT_SYNC_WAIT: ${GIT_SYNC_WAIT:-60}
     volumes:
-      - neo4j-data:/data
-    restart: unless-stopped
-
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "11435:11434"
-    volumes:
-      - ollama-data:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "ps"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      - airflow-dags:/opt/airflow/dags
+      - airflow-logs:/opt/airflow/logs
+      # Uncomment below to mount an SSH key for private Git repos:
+      # - ~/.ssh/id_ed25519:/home/airflow/.ssh/id_ed25519:ro
+      # - ~/.ssh/known_hosts:/home/airflow/.ssh/known_hosts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   ollama-init:
     image: ollama/ollama:latest
-    entrypoint: ["/bin/ollama"]
-    command: ["pull", "qwen3.5:0.8b"]
-    environment:
-      OLLAMA_HOST: http://ollama:11434
+    volumes:
+      - ollama-data:/root/.ollama
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        echo "Pulling qwen3.5:0.5b..."
+        ollama pull qwen3.5:0.5b
+        echo "Model pull complete."
+    restart: "no"
+
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11435:11434" # Ollama API (mapped to host port 11435)
     volumes:
       - ollama-data:/root/.ollama
     depends_on:
-      ollama:
-        condition: service_healthy
-    restart: "no"
+      ollama-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
-  airflow-logs:
-  postgres-db-volume:
+  postgres-db:
   neo4j-data:
+  neo4j-logs:
+  airflow-dags:
+  airflow-logs:
   ollama-data:

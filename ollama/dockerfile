@@ -1,0 +1,10 @@
+FROM ollama/ollama:latest
+
+# Pull qwen3.5:0.8b at build time so it's baked into the image
+RUN ollama pull qwen3.5:0.8b
+
+# Expose Ollama API port
+EXPOSE 11434
+
+# Run the Ollama server by default
+CMD ["serve"]
