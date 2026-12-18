@@ -1,0 +1,149 @@
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: ./airflow/dockerfile
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    # Pre-configure the Airflow Neo4j connection (accessible via conn_id="neo4j_default")
+    AIRFLOW_CONN_NEO4J_DEFAULT: neo4j://neo4j:neo4jpassword@neo4j:7687
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  sftp-server:
+    build:
+      context: ./fileshare
+      dockerfile: dockerfile
+    image: python-sftp-server:latest
+    container_name: sftp-server
+    restart: unless-stopped
+    ports:
+      - "2222:2222"
+    environment:
+      SFTP_USER: user
+      SFTP_PASS: password
+      # Optional overrides (already defaulted in Dockerfile):
+      # SFTP_DIR: /data/shared
+      # SFTP_PORT: 2222
+    volumes:
+      - ./shared_files:/data/shared:ro
+      - sftp_host_keys:/data/keys
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  neo4j:
+    image: neo4j:5-community
+    ports:
+      - "7474:7474" # Neo4j Browser (HTTP)
+      - "7687:7687" # Bolt protocol (used by Airflow)
+    environment:
+      NEO4J_AUTH: neo4j/password123
+    volumes:
+      - neo4j-data:/data
+      - neo4j-logs:/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11435:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  airflow-init:
+    <<: *airflow-common
+    command:
+      - bash
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com \
+          --password admin || true
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "8080:8080"
+    volumes:
+      - airflow-dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    environment:
+      <<: *airflow-common-env
+      # Enable Git DAG syncing on the scheduler
+      GIT_SYNC_REPO: ${GIT_SYNC_REPO:-https://github.com/cstone157/dag_repository.git}
+      GIT_SYNC_BRANCH: ${GIT_SYNC_BRANCH:-main}
+      GIT_SYNC_DEST: /opt/airflow/dags/git-repo
+      GIT_SYNC_WAIT: ${GIT_SYNC_WAIT:-60}
+    volumes:
+      - airflow-dags:/opt/airflow/dags
+      - airflow-logs:/opt/airflow/logs
+      # Uncomment below to mount an SSH key for private Git repos:
+      # - ~/.ssh/id_ed25519:/home/airflow/.ssh/id_ed25519:ro
+      # - ~/.ssh/known_hosts:/home/airflow/.ssh/known_hosts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres-db:
+  neo4j-data:
+  neo4j-logs:
+  airflow-dags:
+  airflow-logs:
+  ollama_data:
+  sftp_host_keys:

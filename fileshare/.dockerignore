@@ -1,0 +1,6 @@
+app/files/
+
+__pycache__/
+*.pyc
+*.key
+.git/

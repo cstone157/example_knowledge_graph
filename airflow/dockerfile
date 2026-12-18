@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+FROM apache/airflow:2.9.3-python3.11
+
+USER root
+
+# Install git and ssh client for HTTPS/SSH repository syncing
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        git \
+        openssh-client \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a wrapper entrypoint that optionally runs a background git sync loop
+RUN cat <<'EOF' > /opt/airflow/entrypoint-git-sync.sh
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${GIT_SYNC_REPO:-}" ]]; then
+    GIT_SYNC_BRANCH="${GIT_SYNC_BRANCH:-main}"
+    GIT_SYNC_DEST="${GIT_SYNC_DEST:-/opt/airflow/dags/git-repo}"
+    GIT_SYNC_WAIT="${GIT_SYNC_WAIT:-60}"
+
+    echo "Configuring git-sync for ${GIT_SYNC_REPO} (branch: ${GIT_SYNC_BRANCH}) -> ${GIT_SYNC_DEST}"
+
+    if [[ ! -d "${GIT_SYNC_DEST}/.git" ]]; then
+        mkdir -p "$(dirname "${GIT_SYNC_DEST}")"
+        git clone --depth 1 --branch "${GIT_SYNC_BRANCH}" "${GIT_SYNC_REPO}" "${GIT_SYNC_DEST}"
+    else
+        git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}"
+        git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"
+    fi
+
+    (
+        while true; do
+            sleep "${GIT_SYNC_WAIT}"
+            if git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}" \
+               && git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"; then
+                :
+            else
+                echo "Warning: git sync failed; retrying in ${GIT_SYNC_WAIT}s" >&2
+            fi
+        done
+    ) &
+fi
+
+exec /entrypoint "$@"
+EOF
+
+RUN sed -i 's/\r$//' /opt/airflow/entrypoint-git-sync.sh \
+    && chmod +x /opt/airflow/entrypoint-git-sync.sh \
+    && chown airflow:0 /opt/airflow/entrypoint-git-sync.sh
+
+# Switch back to airflow user and ensure ~/.local/bin is in PATH
+USER airflow
+ENV PATH="/home/airflow/.local/bin:${PATH}"
+
+# Install providers using Airflow's official constraints file so core Airflow is not broken
+RUN pip install --no-cache-dir \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.3/constraints-3.11.txt" \
+    "apache-airflow==2.9.3" \
+    apache-airflow-providers-neo4j \
+    neo4j \
+    GitPython \
+    apache-airflow-providers-sftp \
+    pypdf \
+    requests
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--", "/opt/airflow/entrypoint-git-sync.sh"]
