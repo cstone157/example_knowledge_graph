@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM apache/airflow:2.9.3-python3.11
+FROM apache/airflow:3.0.0-python3.12
 
 USER root
 
@@ -47,23 +47,26 @@ fi
 exec /entrypoint "$@"
 EOF
 
+# Strip any CRLF endings (for Windows hosts) and set permissions
 RUN sed -i 's/\r$//' /opt/airflow/entrypoint-git-sync.sh \
     && chmod +x /opt/airflow/entrypoint-git-sync.sh \
     && chown airflow:0 /opt/airflow/entrypoint-git-sync.sh
+
+# Default local-dev credentials file for Airflow 3 SimpleAuthManager
+RUN echo '{"admin": "admin"}' > /opt/airflow/simple_auth_passwords.json \
+    && chmod 600 /opt/airflow/simple_auth_passwords.json \
+    && chown airflow:0 /opt/airflow/simple_auth_passwords.json
 
 # Switch back to airflow user and ensure ~/.local/bin is in PATH
 USER airflow
 ENV PATH="/home/airflow/.local/bin:${PATH}"
 
-# Install providers using Airflow's official constraints file so core Airflow is not broken
+# Install Neo4j provider, Neo4j driver, and GitPython with Airflow 3.0.0 constraints
 RUN pip install --no-cache-dir \
-    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.9.3/constraints-3.11.txt" \
-    "apache-airflow==2.9.3" \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.0.0/constraints-3.12.txt" \
+    "apache-airflow==3.0.0" \
     apache-airflow-providers-neo4j \
     neo4j \
-    GitPython \
-    apache-airflow-providers-sftp \
-    pypdf \
-    requests
+    GitPython
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "/opt/airflow/entrypoint-git-sync.sh"]
