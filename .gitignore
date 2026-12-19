@@ -1,4 +1,5 @@
-./airflow/logs/
+fileshare/files/
+fileshare/keys/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

@@ -8,6 +8,14 @@ x-airflow-common: &airflow-common
     AIRFLOW__CORE__LOAD_EXAMPLES: "false"
     AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
     # Pre-configure the Airflow Neo4j connection (accessible via conn_id="neo4j_default")
+    # Airflow 3.0 Task Execution API & shared secrets
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-dev-only-change-me-jwt-secret}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=}
+    # Airflow 3.0 SimpleAuthManager config
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_passwords.json
+    # Pre-configure the Airflow Neo4j connection (conn_id="neo4j_default")
     AIRFLOW_CONN_NEO4J_DEFAULT: neo4j://neo4j:neo4jpassword@neo4j:7687
   volumes:
     - airflow-logs:/opt/airflow/logs
@@ -16,6 +24,25 @@ x-airflow-common: &airflow-common
       condition: service_healthy
 
 services:
+  sftp-server:
+    build:
+      context: ./fileshare
+      dockerfile: dockerfile
+    image: python-sftp-server:latest
+    container_name: sftp-server
+    restart: unless-stopped
+    ports:
+      - "2222:2222"
+    environment:
+      SFTP_USER: user
+      SFTP_PASS: password
+      # Optional overrides (already defaulted in Dockerfile):
+      # SFTP_DIR: /data/shared
+      # SFTP_PORT: 2222
+    volumes:
+      - ./shared_files:/data/shared:ro
+      - sftp_host_keys:/data/keys
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -35,9 +62,9 @@ services:
     image: neo4j:5-community
     ports:
       - "7474:7474" # Neo4j Browser (HTTP)
-      - "7687:7687" # Bolt protocol (used by Airflow)
+      - "7687:7687" # Bolt protocol
     environment:
-      NEO4J_AUTH: neo4j/neo4jpassword
+      NEO4J_AUTH: neo4j/password123
     volumes:
       - neo4j-data:/data
       - neo4j-logs:/logs
@@ -49,49 +76,59 @@ services:
       start_period: 15s
     restart: unless-stopped
 
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama
+    ports:
+      - "11435:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
   airflow-init:
     <<: *airflow-common
+    # command:
+    #   - bash
+    #   - -c
+    #   - |
+    #     airflow db migrate
+    #     airflow users create \
+    #       --username admin \
+    #       --firstname Admin \
+    #       --lastname User \
+    #       --role Admin \
+    #       --email admin@example.com \
+    #       --password admin || true
     command:
       - bash
       - -c
-      - |
-        airflow db migrate
-        airflow users create \
-          --username admin \
-          --firstname Admin \
-          --lastname User \
-          --role Admin \
-          --email admin@example.com \
-          --password admin || true
+      - airflow db migrate
     restart: "no"
 
-  airflow-webserver:
+  airflow-apiserver:
     <<: *airflow-common
-    command: webserver
+    command: api-server
     ports:
       - "8080:8080"
-    volumes:
-      - airflow-dags:/opt/airflow/dags:ro
-      - airflow-logs:/opt/airflow/logs
     depends_on:
       postgres:
         condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
       interval: 30s
       timeout: 10s
       retries: 5
       start_period: 30s
     restart: unless-stopped
 
-  airflow-scheduler:
+  airflow-dag-processor:
     <<: *airflow-common
-    command: scheduler
+    command: dag-processor
     environment:
       <<: *airflow-common-env
-      # Enable Git DAG syncing on the scheduler
+      # Enable Git DAG syncing on the DAG processor
       GIT_SYNC_REPO: ${GIT_SYNC_REPO:-https://github.com/your-org/your-dags-repo.git}
       GIT_SYNC_BRANCH: ${GIT_SYNC_BRANCH:-main}
       GIT_SYNC_DEST: /opt/airflow/dags/git-repo
@@ -105,36 +142,39 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    environment:
+      <<: *airflow-common-env
+      # Enable Git DAG syncing on the scheduler
+      GIT_SYNC_REPO: ${GIT_SYNC_REPO:-https://github.com/cstone157/dag_repository.git}
+      GIT_SYNC_BRANCH: ${GIT_SYNC_BRANCH:-main}
+      GIT_SYNC_DEST: /opt/airflow/dags/git-repo
+      GIT_SYNC_WAIT: ${GIT_SYNC_WAIT:-60}
+    volumes:
+      - airflow-dags:/opt/airflow/dags:ro
+      - airflow-logs:/opt/airflow/logs
+      # Uncomment below to mount an SSH key for private Git repos:
+      # - ~/.ssh/id_ed25519:/home/airflow/.ssh/id_ed25519:ro
+      # - ~/.ssh/known_hosts:/home/airflow/.ssh/known_hosts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
       neo4j:
         condition: service_healthy
       airflow-init:
         condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
     restart: unless-stopped
 
-  ollama-init:
-    image: ollama/ollama:latest
-    volumes:
-      - ollama-data:/root/.ollama
-    command:
-      - bash
-      - -c
-      - |
-        set -e
-        echo "Pulling qwen3.5:0.5b..."
-        ollama pull qwen3.5:0.5b
-        echo "Model pull complete."
-    restart: "no"
-
-  ollama:
-    image: ollama/ollama:latest
-    ports:
-      - "11435:11434" # Ollama API (mapped to host port 11435)
-    volumes:
-      - ollama-data:/root/.ollama
-    depends_on:
-      ollama-init:
-        condition: service_completed_successfully
-    restart: unless-stopped
 
 volumes:
   postgres-db:
@@ -142,4 +182,5 @@ volumes:
   neo4j-logs:
   airflow-dags:
   airflow-logs:
-  ollama-data:
+  ollama_data:
+  sftp_host_keys:
