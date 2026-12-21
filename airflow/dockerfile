@@ -1,65 +1,49 @@
-# syntax=docker/dockerfile:1
 FROM apache/airflow:3.0.0-python3.12
 
+ENV AIRFLOW_HOME=/opt/airflow
+
+# Install git for cloning DAG repos at build time
 USER root
+# RUN pip install --no-cache-dir gitpython
+RUN apt-get update 
+RUN apt-get install -y --no-install-recommends git
+RUN rm -rf /var/lib/apt/lists/*
 
-# Install git and ssh client for HTTPS/SSH repository syncing
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        git \
-        openssh-client \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
-
-# Create a wrapper entrypoint that optionally runs a background git sync loop
-RUN cat <<'EOF' > /opt/airflow/entrypoint-git-sync.sh
-#!/usr/bin/env bash
-set -euo pipefail
-
-if [[ -n "${GIT_SYNC_REPO:-}" ]]; then
-    GIT_SYNC_BRANCH="${GIT_SYNC_BRANCH:-main}"
-    GIT_SYNC_DEST="${GIT_SYNC_DEST:-/opt/airflow/dags/git-repo}"
-    GIT_SYNC_WAIT="${GIT_SYNC_WAIT:-60}"
-
-    echo "Configuring git-sync for ${GIT_SYNC_REPO} (branch: ${GIT_SYNC_BRANCH}) -> ${GIT_SYNC_DEST}"
-
-    if [[ ! -d "${GIT_SYNC_DEST}/.git" ]]; then
-        mkdir -p "$(dirname "${GIT_SYNC_DEST}")"
-        git clone --depth 1 --branch "${GIT_SYNC_BRANCH}" "${GIT_SYNC_REPO}" "${GIT_SYNC_DEST}"
-    else
-        git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}"
-        git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"
-    fi
-
-    (
-        while true; do
-            sleep "${GIT_SYNC_WAIT}"
-            if git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}" \
-               && git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"; then
-                :
-            else
-                echo "Warning: git sync failed; retrying in ${GIT_SYNC_WAIT}s" >&2
-            fi
-        done
-    ) &
-fi
-
-exec /entrypoint "$@"
-EOF
-
-# Strip any CRLF endings (for Windows hosts) and set permissions
-RUN sed -i 's/\r$//' /opt/airflow/entrypoint-git-sync.sh \
-    && chmod +x /opt/airflow/entrypoint-git-sync.sh \
-    && chown airflow:0 /opt/airflow/entrypoint-git-sync.sh
-
-# Default local-dev credentials file for Airflow 3 SimpleAuthManager
-RUN echo '{"admin": "admin"}' > /opt/airflow/simple_auth_passwords.json \
-    && chmod 600 /opt/airflow/simple_auth_passwords.json \
-    && chown airflow:0 /opt/airflow/simple_auth_passwords.json
-
-# Switch back to airflow user and ensure ~/.local/bin is in PATH
 USER airflow
-ENV PATH="/home/airflow/.local/bin:${PATH}"
+
+ENV AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/dags
+ENV AIRFLOW__CORE__LOAD_EXAMPLES=False
+ENV AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+ENV AIRFLOW__CORE__BROKER_URL=redis://redis:6379/0
+ENV AIRFLOW__CORE__RESULT_BACKEND=db+postgresql://airflow:airflow@postgres:5432/airflow
+
+# DAG repository configuration — override at runtime via env vars or compose
+ARG DAG_REPO=https://github.com/cstone157/dag_repository.git
+ARG DAG_BRANCH=main
+# ARG DAG_SUBDIR=airflow-core/tests/system/core
+ARG DAG_DEST=dags
+ARG SKIP_DAGS_CLONE=false
+
+# # Clone the DAG source repository
+# RUN if [ "$SKIP_DAGS_CLONE" = "false" ]; then \
+#         git config --global url."https://".insteadOf git@ && \
+#         mkdir -p /opt/airflow/${DAG_DEST} && \
+#         git clone --depth 1 --branch ${DAG_BRANCH} ${DAG_REPO} /tmp/dag-repo; \
+#         cp -r ${DAG_SUBDIR}/* /opt/airflow/${DAG_DEST}/; \
+#         rm -rf /tmp/dag-repo; \
+#     fi
+RUN git config --global url."https://".insteadOf git@
+RUN mkdir -p /opt/airflow/${DAG_DEST}
+RUN git clone --depth 1 --branch ${DAG_BRANCH} ${DAG_REPO} /tmp/dag-repo
+# RUN cp -r /tmp/dag-repo/${DAG_SUBDIR}/* /opt/airflow/${DAG_DEST}/
+RUN cp -r /tmp/dag-repo/* /opt/airflow/${DAG_DEST}/
+RUN rm -rf /tmp/dag-repo
+
+
+# Create airflow user home & directories if they don't exist
+RUN mkdir -p ${AIRFLOW_HOME}/dags 
+RUN mkdir -p ${AIRFLOW_HOME}/plugins 
+RUN mkdir -p ${AIRFLOW_HOME}/logs 
 
 # Install Neo4j provider, Neo4j driver, and GitPython with Airflow 3.0.0 constraints
 RUN pip install --no-cache-dir \
@@ -69,4 +53,78 @@ RUN pip install --no-cache-dir \
     neo4j \
     GitPython
 
-ENTRYPOINT ["/usr/bin/dumb-init", "--", "/opt/airflow/entrypoint-git-sync.sh"]
+WORKDIR ${AIRFLOW_HOME}
+
+
+# # syntax=docker/dockerfile:1
+# FROM apache/airflow:3.0.0-python3.12
+
+# USER root
+
+# # Install git and ssh client for HTTPS/SSH repository syncing
+# RUN apt-get update \
+#     && apt-get install -y --no-install-recommends \
+#         git \
+#         openssh-client \
+#     && apt-get clean \
+#     && rm -rf /var/lib/apt/lists/*
+
+# # Create a wrapper entrypoint that optionally runs a background git sync loop
+# RUN cat <<'EOF' > /opt/airflow/entrypoint-git-sync.sh
+# #!/usr/bin/env bash
+# set -euo pipefail
+
+# if [[ -n "${GIT_SYNC_REPO:-}" ]]; then
+#     GIT_SYNC_BRANCH="${GIT_SYNC_BRANCH:-main}"
+#     GIT_SYNC_DEST="${GIT_SYNC_DEST:-/opt/airflow/dags/git-repo}"
+#     GIT_SYNC_WAIT="${GIT_SYNC_WAIT:-60}"
+
+#     echo "Configuring git-sync for ${GIT_SYNC_REPO} (branch: ${GIT_SYNC_BRANCH}) -> ${GIT_SYNC_DEST}"
+
+#     if [[ ! -d "${GIT_SYNC_DEST}/.git" ]]; then
+#         mkdir -p "$(dirname "${GIT_SYNC_DEST}")"
+#         git clone --depth 1 --branch "${GIT_SYNC_BRANCH}" "${GIT_SYNC_REPO}" "${GIT_SYNC_DEST}"
+#     else
+#         git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}"
+#         git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"
+#     fi
+
+#     (
+#         while true; do
+#             sleep "${GIT_SYNC_WAIT}"
+#             if git -C "${GIT_SYNC_DEST}" fetch --depth 1 origin "${GIT_SYNC_BRANCH}" \
+#                && git -C "${GIT_SYNC_DEST}" reset --hard "origin/${GIT_SYNC_BRANCH}"; then
+#                 :
+#             else
+#                 echo "Warning: git sync failed; retrying in ${GIT_SYNC_WAIT}s" >&2
+#             fi
+#         done
+#     ) &
+# fi
+
+# exec /entrypoint "$@"
+# EOF
+
+# # Strip any CRLF endings (for Windows hosts) and set permissions
+# RUN sed -i 's/\r$//' /opt/airflow/entrypoint-git-sync.sh \
+#     && chmod +x /opt/airflow/entrypoint-git-sync.sh \
+#     && chown airflow:0 /opt/airflow/entrypoint-git-sync.sh
+
+# # Default local-dev credentials file for Airflow 3 SimpleAuthManager
+# RUN echo '{"admin": "admin"}' > /opt/airflow/simple_auth_passwords.json \
+#     && chmod 600 /opt/airflow/simple_auth_passwords.json \
+#     && chown airflow:0 /opt/airflow/simple_auth_passwords.json
+
+# # Switch back to airflow user and ensure ~/.local/bin is in PATH
+# USER airflow
+# ENV PATH="/home/airflow/.local/bin:${PATH}"
+
+# # Install Neo4j provider, Neo4j driver, and GitPython with Airflow 3.0.0 constraints
+# RUN pip install --no-cache-dir \
+#     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.0.0/constraints-3.12.txt" \
+#     "apache-airflow==3.0.0" \
+#     apache-airflow-providers-neo4j \
+#     neo4j \
+#     GitPython
+
+# ENTRYPOINT ["/usr/bin/dumb-init", "--", "/opt/airflow/entrypoint-git-sync.sh"]
