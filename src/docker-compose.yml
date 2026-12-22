@@ -1,0 +1,16 @@
+services:
+  postgres:
+    build:
+      context: ./postgres
+      dockerfile: dockerfile
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: mydatabase
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
