@@ -1,0 +1,123 @@
+x-airflow-env: &airflow-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  # AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/git/repo/dags
+  AIRFLOW__CORE__DAGS_FOLDER: /git/repo/dags
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres/${POSTGRES_DB}
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+  # For local dev only: bypasses login prompt (otherwise check api-server logs for generated admin password)
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "true"
+
+services:
+  postgres:
+    container_name: postgres
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}"]
+      interval: 5s
+      retries: 5
+
+  airflow-init:
+    container_name: airflow-init
+    image: apache/airflow:3.0.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-env
+    command: ["db", "migrate"]
+
+  git-sync-init:
+    container_name: git-sync-init
+    image: busybox:1.36
+    user: "0:0"
+    command: ["sh", "-c", "chown -R ${AIRFLOW_UID}:0 /git"]
+    volumes:
+      - dags_git:/git
+
+  git-sync:
+    container_name: git-sync
+    depends_on:
+      git-sync-init:
+        condition: service_completed_successfully
+    image: registry.k8s.io/git-sync/git-sync:v4.4.0
+    restart: unless-stopped
+    user: "${AIRFLOW_UID}:0"
+    environment:
+      GITSYNC_REPO: ${GIT_REPO_URL}
+      GITSYNC_REF: ${GIT_BRANCH}
+      GITSYNC_PERIOD: 60s
+      GITSYNC_ROOT: /git
+      GITSYNC_LINK: repo
+      GITSYNC_DEPTH: "1"
+    volumes:
+      # - dags_git:/git
+      - dags_git:/opt/airflow/git:ro
+
+  airflow-apiserver:
+    container_name: airflow-apiserver
+    image: apache/airflow:3.0.0
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *airflow-env
+    ports:
+      - "8080:8080"
+    volumes:
+      - dags_git:/opt/airflow/git:ro
+      - airflow-logs:/opt/airflow/logs
+      - airflow-plugins:/opt/airflow/plugins
+      - airflow-config:/opt/airflow/config
+    command: ["api-server"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+
+  airflow-scheduler:
+    container_name: airflow-scheduler
+    image: apache/airflow:3.0.0
+    restart: unless-stopped
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+    environment:
+      <<: *airflow-env
+    volumes:
+      - dags_git:/opt/airflow/git:ro
+      - airflow-logs:/opt/airflow/logs
+      - airflow-plugins:/opt/airflow/plugins
+      - airflow-config:/opt/airflow/config
+    command: ["scheduler"]
+
+  airflow-dag-processor:
+    container_name: airflow-dag-processor
+    image: apache/airflow:3.0.0
+    restart: unless-stopped
+    depends_on:
+      airflow-apiserver:
+        condition: service_healthy
+    environment:
+      <<: *airflow-env
+    volumes:
+      - dags_git:/opt/airflow/git:ro
+      - airflow-logs:/opt/airflow/logs
+      - airflow-plugins:/opt/airflow/plugins
+      - airflow-config:/opt/airflow/config
+    command: ["dag-processor"]
+
+volumes:
+  postgres_data:
+  dags_git:
+  airflow-logs:
+  airflow-plugins:
+  airflow-config:
