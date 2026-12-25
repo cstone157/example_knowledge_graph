@@ -3,33 +3,33 @@
 ## Phase 1: Foundation (Infrastructure & Data Layer)
 
 ### Task 1.1: Create PostgreSQL init SQL schema
-- [ ] `task-1-1-1` Design `users` table (id, username, email, password_hash, role, created_at, updated_at)
-- [ ] `task-1-1-2` Design `files` table (id, filename, size, mimetype, upload_date, user_id, status, source_path, progress_pct)
-- [ ] `task-1-1-3` Design `parse_tasks` table (id, file_id, status, schedule_id, started_at, finished_at, error_msg, metadata_json)
-- [ ] `task-1-1-4` Design `schedules` table (id, name, cron_expression, share_dir, enabled, last_run, next_run, created_by, created_at)
-- [ ] `task-1-1-5` Create `/sql/init.sql` with all CREATE TABLE statements and indexes
-- [ ] `task-1-1-6` Add full-text index on entity names for Neo4j
+- [X] `task-1-1-1` Design `users` table (id, username, email, password_hash, role, created_at, updated_at)
+- [X] `task-1-1-2` Design `files` table (id, filename, size, mimetype, upload_date, user_id, status, source_path, progress_pct)
+- [X] `task-1-1-3` Design `parse_tasks` table (id, file_id, status, schedule_id, started_at, finished_at, error_msg, metadata_json)
+- [X] `task-1-1-4` Design `schedules` table (id, name, cron_expression, share_dir, enabled, last_run, next_run, created_by, created_at)
+- [X] `task-1-1-5` Create `/sql/init.sql` with all CREATE TABLE statements and indexes
+- [X] `task-1-1-6` Add full-text index on entity names for Neo4j
 
 ### Task 1.2: Set up Neo4j graph schema & indexes
-- [ ] `task-1-2-1` Define labels: File, Document, Entity, Relation (Cypher CREATE statements)
-- [ ] `task-1-2-2` Create uniqueness constraints on File.id and Entity.name+type
-- [ ] `task-1-2-3` Create indexes on Entity.name (full-text), Entity.type, Relation.type
-- [ ] `task-1-2-4` Write Neo4j migration scripts in `/conf/neo4j/conf.d/custom.conf`
+- [X] `task-1-2-1` Define labels: File, Document, Entity, Relation (Cypher CREATE statements)
+- [X] `task-1-2-2` Create uniqueness constraints on File.id and Entity.name+type
+- [X] `task-1-2-3` Create indexes on Entity.name (full-text), Entity.type, Relation.type
+- [X] `task-1-2-4` Write Neo4j migration scripts in `/conf/neo4j/conf.d/custom.conf`
 
 ### Task 1.3: Set up Qdrant vector collections
-- [ ] `task-1-3-1` Define `document_vectors` collection schema (dimension=768, HNSW config)
-- [ ] `task-1-3-2` Define `entity_vectors` collection schema (dimension=768, HNSW config)
-- [ ] `task-1-3-3` Write initialization script `/sql/init_qdrant.sh`
+- [X] `task-1-3-1` Define `document_vectors` collection schema (dimension=768, HNSW config)
+- [X] `task-1-3-2` Define `entity_vectors` collection schema (dimension=768, HNSW config)
+- [X] `task-1-3-3` Write initialization script `/sql/init_qdrant.sh`
 
 ### Task 1.4: Create Docker Compose skeleton
-- [ ] `task-1-4-1` Write top-level `docker-compose.yml` with postgres, neo4j, qdrant services
-- [ ] `task-1-4-2` Add redis service (task queue backend)
+- [X] `task-1-4-1` Write top-level `docker-compose.yml` with postgres, neo4j, qdrant services
+- [X] `task-1-4-2` Add redis service (task queue backend)
 - [ ] `task-1-4-3` Add ollama service with volume mount for model persistence
 - [ ] `task-1-4-4` Add health checks for all services
-- [ ] `task-1-4-5` Define Docker volumes (pg_data, neo4j_data, qdrant_data, ollama_data)
+- [x] `task-1-4-5` Define Docker volumes (pg_data, neo4j_data, qdrant_data, ollama_data)
 
 ### Task 1.5: Secrets & environment setup
-- [ ] `task-1-5-1` Create `.env.example` with all required env vars and defaults
+- [X] `task-1-5-1` Create `.env.example` with all required env vars and defaults
 - [ ] `task-1-5-2` Create `/secrets/` directory with instructions in README
 - [ ] `task-1-5-3` Add openssl commands to generate db_password and jwt_secret
 - [ ] `task-1-5-4` Update `.gitignore` to exclude secrets/ and .env

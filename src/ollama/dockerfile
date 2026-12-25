@@ -1,0 +1,13 @@
+ARG OLLAMA_VERSION=0.40.26
+FROM ollama/ollama:${OLLAMA_VERSION}
+
+# Pull qwen3.5:0.8b at build time so it's baked into the image
+RUN ollama pull qwen3.5:0.8b
+# RUN ollama pull qwen3:8b
+# RUN ollama pull qwen3.8:27b
+
+# Expose Ollama API port
+EXPOSE 11434
+
+# Run the Ollama server by default
+CMD ["serve"]

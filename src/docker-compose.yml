@@ -1,16 +1,93 @@
 services:
   postgres:
+    container_name: postgres
     build:
       context: ./postgres
       dockerfile: dockerfile
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_USER: user
+      POSTGRES_USER: postgres
       POSTGRES_PASSWORD: password
-      POSTGRES_DB: mydatabase
+      POSTGRES_DB: ekg_app
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ekg_app"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  neo4j:
+    container_name: neo4j
+    build:
+      context: ./neo4j
+      dockerfile: dockerfile
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    environment:
+      NEO4J_AUTH: neo4j/password
+    volumes:
+      - neo4j_data:/data
+    # healthcheck:
+    #   test: ["executable", "arg"]
+    #   interval: 1m30s
+    #   timeout: 30s
+    #   retries: 5
+    #   start_period: 30s
+
+  qdrant:
+    container_name: qdrant
+    build:
+      context: ./qdrant
+      dockerfile: dockerfile
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    # healthcheck:
+    #   test: ["executable", "arg"]
+    #   interval: 1m30s
+    #   timeout: 30s
+    #   retries: 5
+    #   start_period: 30s
+    
+  redis:
+    container_name: redis
+    image: redis:8.12
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    # healthcheck:
+    #   test: ["executable", "arg"]
+    #   interval: 1m30s
+    #   timeout: 30s
+    #   retries: 5
+    #   start_period: 30s
+    
+  ollama:
+    container_name: ollama
+    build:
+      context: ./ollama
+      dockerfile: dockerfile
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    # healthcheck:
+    #   test: ["executable", "arg"]
+    #   interval: 1m30s
+    #   timeout: 30s
+    #   retries: 5
+    #   start_period: 30s
 
 volumes:
   postgres_data:
+  neo4j_data:
+  qdrant_data:
+  redis_data:
+  ollama_data:

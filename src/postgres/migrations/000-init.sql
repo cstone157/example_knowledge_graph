@@ -49,3 +49,13 @@ CREATE TABLE IF NOT EXISTS schedules (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (created_by) REFERENCES users(id)
 );
+
+
+-- Add tsvector column for full-text search on files table
+ALTER TABLE files ADD COLUMN IF NOT EXISTS search_vector tsvector
+GENERATED ALWAYS AS (
+    to_tsvector('english', coalesce(filename, '') || ' ' || coalesce(mimetype, ''))
+) STORED;
+
+-- Create GIN index on the search_vector column for efficient full-text search
+CREATE INDEX IF NOT EXISTS idx_files_search_vector ON files USING GIN (search_vector);

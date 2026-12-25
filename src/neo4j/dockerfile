@@ -1,0 +1,22 @@
+FROM neo4j:5-community
+# FROM neo4j:2026.11
+
+# COPY migrations/V001__initial_constraints.cypher /docker-entrypoint-initdb.d/V001__initial_constraints.cypher
+# COPY migrations/V002__initial_indexes.cypher /docker-entrypoint-initdb.d/V002__initial_indexes.cypher
+# COPY migrations/V003__seed_data.cypher /docker-entrypoint-initdb.d/V003__seed_data.cypher
+
+# Copy ordered Cypher migration scripts
+COPY migrations/*.cypher /migrations/
+
+# Copy startup & migration scripts
+COPY scripts/entrypoint-wrapper.sh /scripts/entrypoint-wrapper.sh
+COPY scripts/run-migrations.sh /scripts/run-migrations.sh
+
+RUN chmod +x /scripts/entrypoint-wrapper.sh /scripts/run-migrations.sh
+
+# Consider the container healthy only after Neo4j is listening AND migrations finish
+HEALTHCHECK --interval=5s --timeout=5s --start-period=15s --retries=12 \
+  CMD ["bash", "-c", "test -f /tmp/.migrations-complete && (: < /dev/tcp/localhost/7687)"]
+
+ENTRYPOINT ["/scripts/entrypoint-wrapper.sh"]
+CMD ["neo4j"]
