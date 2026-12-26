@@ -16,23 +16,22 @@
 - [X] `task-1-2-3` Create indexes on Entity.name (full-text), Entity.type, Relation.type
 - [X] `task-1-2-4` Write Neo4j migration scripts in `/conf/neo4j/conf.d/custom.conf`
 
-### Task 1.3: Set up Qdrant vector collections
+### Task 1.3: Set up Postgres vector collections
 - [X] `task-1-3-1` Define `document_vectors` collection schema (dimension=768, HNSW config)
 - [X] `task-1-3-2` Define `entity_vectors` collection schema (dimension=768, HNSW config)
-- [X] `task-1-3-3` Write initialization script `/sql/init_qdrant.sh`
 
 ### Task 1.4: Create Docker Compose skeleton
-- [X] `task-1-4-1` Write top-level `docker-compose.yml` with postgres, neo4j, qdrant services
+- [X] `task-1-4-1` Write top-level `docker-compose.yml` with postgres, neo4j services
 - [X] `task-1-4-2` Add redis service (task queue backend)
-- [ ] `task-1-4-3` Add ollama service with volume mount for model persistence
-- [ ] `task-1-4-4` Add health checks for all services
-- [x] `task-1-4-5` Define Docker volumes (pg_data, neo4j_data, qdrant_data, ollama_data)
+- [X] `task-1-4-3` Add ollama service with volume mount for model persistence
+- [X] `task-1-4-4` Add health checks for all services
+- [x] `task-1-4-5` Define Docker volumes (pg_data, neo4j_data, ollama_data)
 
 ### Task 1.5: Secrets & environment setup
 - [X] `task-1-5-1` Create `.env.example` with all required env vars and defaults
-- [ ] `task-1-5-2` Create `/secrets/` directory with instructions in README
+- [X] `task-1-5-2` Create `/secrets/` directory with instructions in README
 - [ ] `task-1-5-3` Add openssl commands to generate db_password and jwt_secret
-- [ ] `task-1-5-4` Update `.gitignore` to exclude secrets/ and .env
+- [X] `task-1-5-4` Update `.gitignore` to exclude secrets/ and .env
 
 ---
 
@@ -40,7 +39,7 @@
 
 ### Task 2.1: FastAPI app scaffold
 - [ ] `task-2-1-1` Create `/src/api-service/app/__init__.py` with app factory
-- [ ] `task-2-1-2` Create `/src/api-service/app/core/config.py` (pydantic-settings, env vars)
+- [ ] `task-2-1-2` Create `/src/api-service/app/core/config.py` (env vars)
 - [ ] `task-2-1-3` Create `/src/api-service/app/core/database.py` (async SQLAlchemy engine & session)
 - [ ] `task-2-1-4` Add middleware: CORS, request logging (structlog), exception handler
 - [ ] `task-2-1-5` Write FastAPI main entry at `/src/api-service/app/main.py` with /health endpoint
@@ -95,7 +94,7 @@
 - [ ] `task-3-3-4` Add transaction batching for bulk writes (>100 ops/batch)
 
 ### Task 3.4: Embedding generation & vector store
-- [ ] `task-3-4-1` Create `/src/worker-service/app/graph_writer/qdrant_client.py` (connection, create_collection if missing, upsert vectors)
+- [ ] `task-3-4-1` Create `/src/worker-service/app/graph_writer/pgvector_client.py` (connection, create_collection if missing, upsert vectors)
 - [ ] `task-3-4-2` Create embedding service using sentence-transformers or Ollama `/api/embeddings`
 - [ ] `task-3-4-3` Implement document + entity vector indexing with metadata payloads
 
@@ -106,7 +105,7 @@
 - [ ] `task-3-5-4` Update file metadata with extraction counts on completion
 
 ### Task 3.6: Worker requirements & Dockerfile
-- [ ] `task-3-6-1` Create `/src/worker-service/requirements.txt` (rq/celery, pdfplumber, PyMuPDF, spacy, flare-architect, sentence-transformers, py2neo, qdrant-client, ollama)
+- [ ] `task-3-6-1` Create `/src/worker-service/requirements.txt` (rq/celery, pdfplumber, PyMuPDF, spacy, flare-architect, sentence-transformers, py2neo, pgvector-client, ollama)
 - [ ] `task-3-6-2` Create `/src/worker-service/dockerfile` (python:3.12-slim base with libmagic for file detection)
 - [ ] `task-3-6-3` Add `.dockerignore` for worker-service
 
@@ -116,7 +115,7 @@
 
 ### Task 4.1: Vector search integration
 - [ ] `task-4-1-1` Create `/src/api-service/app/services/rag_service.py` — query embedding via Ollama/sentence-transformers
-- [ ] `task-4-1-2` Query Qdrant/pgvector for top-K similar entities/documents
+- [ ] `task-4-1-2` Query pgvector for top-K similar entities/documents
 - [ ] `task-4-1-3` Implement score-based filtering & deduplication
 
 ### Task 4.2: Graph subgraph extraction

@@ -40,7 +40,7 @@ A self-hosted, containerized platform that enables users to upload PDF documents
 | **Worker Pool**    | PDF parsing → KG construction async jobs          | Yes       |
 | **PostgreSQL**     | Relational data: users, files, metadata, tasks    | Yes       |
 | **Neo4j**          | Graph database storing entities, relations, props | Yes       |
-| **Embedding Store**| Vector embeddings for semantic similarity search  | Qdrant    |
+| **Embedding Store**| Vector embeddings for semantic similarity search  | postgres/pg_vector    |
 | **Ollama**         | Host a local LLM (Llama 3, Mistral, etc.)        | Yes       |
 | **Nginx**          | Reverse proxy, TLS termination, static hosting    | Yes       |
 | **SFTP Server**    | Existing SFTP for bulk file drops                 | Yes (existing) |
@@ -98,7 +98,7 @@ Background workers that consume parse jobs from a task queue and execute:
 2. **Entity/Relation Extraction** — Run via prompt to the local LLM or use a specialized NLP pipeline (`spaCy`, `snorkel`, `flare-architect`)
 3. **Embedding Generation** — Sentence transformers (`sentence-transformers` or Ollama `/api/embeddings`)
 4. **Graph Writing** — Write triples/relations into Neo4j via `py2neo` or Bolt driver
-5. **Vector Indexing** — Store embeddings in Qdrant for semantic retrieval
+5. **Vector Indexing** — Store embeddings in postgres/pg_vector for semantic retrieval
 
 ```text
 # worker-service/requirements.txt
@@ -109,7 +109,6 @@ spacy==3.8.0
 flare-architect==2.0.0    # or custom extraction pipeline
 sentence-transformers==3.2.0
 py2neo==2021.2.4
-qdrant-client==1.9.0
 ollama==0.3.0             # HTTP client for Ollama
 ```
 
@@ -148,10 +147,10 @@ Schema:
 (:Entity)-[:RELATED_TO {type, strength}]->(:Entity)
 ```
 
-Embeddings table (PostgreSQL `pgvector` extension or Qdrant):
+Embeddings table (PostgreSQL `pgvector` extension):
 - `entity_embedding(entity_id, vector)`
 
-#### Qdrant (or pgvector)
+#### pgvector
 - Collections: `document_vectors`, `entity_vectors`
 - Payloads carry document/file ID, entity name/type for filtering
 
@@ -200,7 +199,7 @@ PDF Upload ──▶ SFTP / API
         s / Ollama)
               │
               ▼
-   Write to Neo4j + Qdrant
+   Write to Neo4j + postgres/pg_vector
    (triples, nodes, edges,
      vector indices)
               │
@@ -246,7 +245,7 @@ For complex documents, text is chunked by page or ~2000-word windows with overla
 When a user submits a natural-language query:
 
 1. **Query Understanding** — Optional LLM call to reformat/enrich the query (entity disambiguation, keyword extraction)
-2. **Vector Retrieval** — Embed the query via Ollama; search Qdrant/pgvector for top-K similar entities/documents
+2. **Vector Retrieval** — Embed the query via Ollama; search pgvector for top-K similar entities/documents
 3. **Graph Traversal** — Use Cypher queries on Neo4j to pull connected subgraph from retrieved anchors (e.g., 1–2 hop neighborhood)
 4. **Context Assembly** — Format the subgraph + text snippets into a prompt with the original query
 5. **LLM Generation** — Send to Ollama `/api/chat` for final answer
@@ -296,12 +295,6 @@ services:
     ports: ["7474:7474", "7687:7687"]
     healthcheck: …
 
-  qdrant:
-    image: qdrant/qdrant:1.9.1
-    volumes:
-      - qdrant_data:/qdrant/storage
-    ports: ["6333:6333"]
-
   redis:
     image: redis:7-alpine
     command: redis-server --requirepass ${REDIS_PASSWORD}
@@ -324,7 +317,6 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: kgsecret
-      QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       OLLAMA_URL: http://ollama:11434
       JWT_SECRET_FILE: /run/secrets/jwt_secret
@@ -332,7 +324,6 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       neo4j:   { condition: service_healthy }
-      qdrant:  { condition: service_healthy }
     ports: ["8000:8000"]
 
   worker-service:
@@ -342,13 +333,11 @@ services:
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: neo4j
       NEO4J_PASSWORD: kgsecret
-      QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       OLLAMA_URL: http://ollama:11434
     depends_on:
       postgres: { condition: service_healthy }
       neo4j:   { condition: service_healthy }
-      qdrant:  { condition: service_healthy }
       redis:   { condition: service_healthy }
       ollama:  { condition: service_healthy }
 
@@ -474,10 +463,10 @@ example_knowledge_graph/
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── entity_extractor.py
 │   │   │   │   └── llm_prompter.py
-│   │   │   ├── graph_writer/       # Neo4j + Qdrant writes
+│   │   │   ├── graph_writer/       # Neo4j + pg_vector writes
 │   │   │   │   ├── __init__.py
 │   │   │   │   ├── neo4j_client.py
-│   │   │   │   └── qdrant_client.py
+│   │   │   │   └── pgvector_client.py
 │   │   │   └── worker/
 │   │   │       ├── __init__.py
 │   │   │       ├── task_queue.py
@@ -544,8 +533,8 @@ example_knowledge_graph/
 |------|---------|----------|
 | Set up PostgreSQL init SQL | Tables for users, files, parse tasks, schedules | 2 days |
 | Neo4j graph schema & indexes | Node labels, property indexes, full-text index on entity names | 1 day |
-| Qdrant collection setup | `document_vectors` and `entity_vectors` collections with HNSW config | 0.5 day |
-| Docker Compose skeleton | Compose file with postgres, neo4j, qdrant, redis, ollama services + health checks | 1 day |
+| pg_vector collection setup | `document_vectors` and `entity_vectors` collections with HNSW config | 0.5 day |
+| Docker Compose skeleton | Compose file with postgres, neo4j, redis, ollama services + health checks | 1 day |
 | `.env.example` / secrets setup | Template env vars; instructions for generating secrets | 0.5 day |
 
 ### Phase 2 — API Server (Core Backend)
@@ -565,14 +554,14 @@ example_knowledge_graph/
 | PDF text extraction | pdfplumber + PyMuPDF pipeline; chunking strategy | 2 days |
 | Entity/relation extraction with LLM | Prompt templates, streaming to Ollama, error handling & retries | 3 days |
 | Neo4j graph writer | Upsert logic for entities/relations; transaction batching | 1.5 days |
-| Embedding generation & vector store | sentence-transformers or Ollama `/embeddings`; Qdrant indexing | 2 days |
+| Embedding generation & vector store | sentence-transformers or Ollama `/embeddings`; pg_vector indexing | 2 days |
 | Task result reporting | Update file metadata with extraction counts, status transitions | 0.5 day |
 
 ### Phase 4 — Query Service (RAG Pipeline)
 
 | Task | Details | Estimate |
 |------|---------|----------|
-| Vector search integration | Query embedding + Qdrant/pgvector retrieval; top-K selection | 1.5 days |
+| Vector search integration | Query embedding + pgvector retrieval; top-K selection | 1.5 days |
 | Graph subgraph extraction | Cypher traversal from retrieved anchors; configurable depth/radius | 2 days |
 | Context assembly | Format triples, text chunks, and metadata into prompt | 0.5 day |
 | LLM chat integration | SSE streaming to frontend; timeout & rate limiting | 1.5 days |
@@ -617,7 +606,6 @@ example_knowledge_graph/
 | API framework   | FastAPI (Python 3.12+)            | Async-native, auto OpenAPI docs        |
 | ORM             | SQLAlchemy 2.x + asyncpg          | Async DB access with type safety       |
 | Graph database  | Neo4j 5.x                         | Native graph queries; mature Cypher    |
-| Vector store    | Qdrant                            | High-performance ANN; Python SDK       |
 | Task queue      | Redis + RQ (or Celery)            | Lightweight, reliable job persistence  |
 | LLM host        | Ollama                            | Zero-config local model serving        |
 | PDF parsing     | pdfplumber + PyMuPDF              | Layout-aware extraction; metadata      |
@@ -639,7 +627,7 @@ example_knowledge_graph/
 3. **PDF validation** — validate magic bytes (`%PDF`), size limits, and use `pdfplumber`'s built-in sanitization before processing to prevent malicious payloads.
 4. **SFTP server** — read-only root with chroot-like containment via the existing `ReadOnlySFTPServer`; SSH host key auto-generation.
 5. **JWT tokens** — httpOnly cookies for the frontend; short expiration (15 min) with refresh tokens.
-6. **Neo4j/Qdrant auth** — enabled in production; at minimum, password-protected bolt and HTTP endpoints.
+6. **Neo4j auth** — enabled in production; at minimum, password-protected bolt and HTTP endpoints.
 7. **Ollama model access control** — restrict to authorized models only; prevent prompt injection by sanitizing user inputs before embedding generation.
 8. **CORS policies** — configured explicitly for the frontend origin only.
 
@@ -662,7 +650,6 @@ Ollama's memory needs depend on model size: a 7B model needs ~4 GB VRAM, while 7
 - **Workers**: Add more `worker-service` replicas; Redis queue handles distribution automatically.
 - **API server**: Multiple replicas behind Nginx; stateless design (sessions in JWT, not memory).
 - **Neo4j**: Upgrades to Enterprise cluster if write volume exceeds a single instance's throughput.
-- **Qdrant**: Use persistent storage mode; scale with read replicas for large vector sets.
 
 ### Backup Strategy
 
@@ -670,7 +657,6 @@ Ollama's memory needs depend on model size: a 7B model needs ~4 GB VRAM, while 7
 |---------------|--------------------------------------|
 | PostgreSQL    | `pg_dump` cron job → object storage  |
 | Neo4j         | `neo4j-admin backup` or APOC graph export |
-| Qdrant        | Mount a volume for persistent storage; periodic snapshots |
 | Shared files  | Existing SFTP share — replicate via rsync |
 
 ---
@@ -678,7 +664,7 @@ Ollama's memory needs depend on model size: a 7B model needs ~4 GB VRAM, while 7
 ## 12. Open Questions & Decisions Needed
 
 1. **Entity extraction approach** — Use a pre-trained NLP pipeline (spaCy + flare) for speed, or rely entirely on the local LLM for accuracy? Hybrid approach recommended: spaCy for named-entity recognition as a first pass, LLM for relation extraction and schema normalization.
-2. **Vector store choice** — Qdrant is the default recommendation; if hardware is constrained, `pgvector` can replace it to reduce dependencies.
+2. **Vector store choice** — `pgvector`
 3. **Auth model** — Open registration (users self-sign up) vs. admin-provisioned accounts only? Admin-controlled default with an "open mode" toggle.
 4. **Multi-tenancy** — Should users have isolated knowledge graphs? Phase 1 supports single tenant; schema adds `tenant_id` for future multi-tenancy.
 5. **Model management** — How will models be updated/reloaded in Ollama? Admin API via `curl` or a dedicated admin UI endpoint?

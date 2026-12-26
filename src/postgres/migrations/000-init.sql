@@ -59,3 +59,27 @@ GENERATED ALWAYS AS (
 
 -- Create GIN index on the search_vector column for efficient full-text search
 CREATE INDEX IF NOT EXISTS idx_files_search_vector ON files USING GIN (search_vector);
+
+CREATE TABLE IF NOT EXISTS entity_embeddings (
+    id SERIAL PRIMARY KEY,
+    entity_id INT NOT NULL,
+    vector FLOAT8[] NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (entity_id) REFERENCES files(id)
+);
+
+CREATE TABLE IF NOT EXISTS document_vectors (
+    id SERIAL PRIMARY KEY,
+    document_id INT NOT NULL,
+    vector FLOAT8[] NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (document_id) REFERENCES files(id)
+);
+
+CREATE TABLE IF NOT EXISTS entity_vectors (
+    id SERIAL PRIMARY KEY,
+    entity_id INT NOT NULL,
+    vector FLOAT8[] NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (entity_id) REFERENCES files(id)
+);

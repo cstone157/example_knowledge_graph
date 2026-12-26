@@ -1,13 +1,14 @@
 ARG OLLAMA_VERSION=0.40.26
 FROM ollama/ollama:${OLLAMA_VERSION}
 
-# Pull qwen3.5:0.8b at build time so it's baked into the image
-RUN ollama pull qwen3.5:0.8b
-# RUN ollama pull qwen3:8b
-# RUN ollama pull qwen3.8:27b
-
-# Expose Ollama API port
-EXPOSE 11434
-
-# Run the Ollama server by default
-CMD ["serve"]
+# Start Ollama in the background, wait for it to be ready, pull the model, then stop it
+RUN ollama serve & \
+    OLLAMA_PID=$! && \
+    for i in $(seq 1 30); do \
+        if ollama list >/dev/null 2>&1; then break; fi; \
+        sleep 1; \
+    done && \
+    ollama pull qwen3.5:0.8b && \
+    ollama pull llama3.2:1b && \
+    kill "$OLLAMA_PID" && \
+    wait "$OLLAMA_PID" 2>/dev/null || true

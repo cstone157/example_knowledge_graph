@@ -1,4 +1,7 @@
+.venv/
 .env
+src/secrets/
+
 
 __pycache__/
 *.pyc
