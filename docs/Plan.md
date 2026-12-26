@@ -94,11 +94,13 @@ structlog==24.4.0
 
 Background workers that consume parse jobs from a task queue and execute:
 
-1. **PDF Text Extraction** — `pdfplumber` / `pypdf` for layout-aware text + `PyMuPDF` (fitz) for embedded metadata
-2. **Entity/Relation Extraction** — Run via prompt to the local LLM or use a specialized NLP pipeline (`spaCy`, `snorkel`, `flare-architect`)
-3. **Embedding Generation** — Sentence transformers (`sentence-transformers` or Ollama `/api/embeddings`)
-4. **Graph Writing** — Write triples/relations into Neo4j via `py2neo` or Bolt driver
-5. **Vector Indexing** — Store embeddings in postgres/pg_vector for semantic retrieval
+| Task | Description | Estimated Time |
+|------|-------------|----------------|
+| PDF text extraction | pdfplumber + PyMuPDF pipeline; chunking strategy | 2 days |
+| Hybrid entity/relation extraction | spaCy NER first pass; Ollama relation extraction and schema normalization; JSON validation and retries | 3 days |
+| Neo4j graph writer | Upsert logic for entities/relations; transaction batching | 1.5 days |
+| Embedding generation & vector store | sentence-transformers or Ollama `/embeddings`; pg_vector indexing | 2 days |
+| Task result reporting | Update file metadata with extraction counts, status transitions | 0.5 day |
 
 ```text
 # worker-service/requirements.txt
@@ -106,7 +108,6 @@ celery[redis]==5.4.0
 pdfplumber==0.11.3
 PyMuPDF==1.24.0
 spacy==3.8.0
-flare-architect==2.0.0    # or custom extraction pipeline
 sentence-transformers==3.2.0
 py2neo==2021.2.4
 ollama==0.3.0             # HTTP client for Ollama
@@ -182,21 +183,27 @@ PDF Upload ──▶ SFTP / API
     ┌─────────┼─────────┐
     ▼         ▼         ▼
  Extract   Parse     Validate
- Text      Layout    Schema
- (pdfp-    (tables,  (entity
- lum-      headers,  name/
- ber)      images)   type/conf.)
+ Text      Layout    Input
+ (pdfp-    (tables,  Schema
+ lum-      headers,  (chunk
+ ber)      images)   boundaries)
     │         │         │
     └─────────┼─────────┘
               ▼
-       Extract Entities
-        & Relations
-      (LLM or NLP pip.)
+    spaCy Named-Entity Recognition
+      (first-pass candidate entities)
+              │
+              ▼
+      Ollama LLM Processing
+  (relations + schema normalization)
+              │
+              ▼
+  Merge, Canonicalize, Validate & Deduplicate
               │
               ▼
      Generate Embeddings
-    (sentence-transformer
-        s / Ollama)
+    (sentence-transformers
+        / Ollama)
               │
               ▼
    Write to Neo4j + postgres/pg_vector
@@ -207,21 +214,41 @@ PDF Upload ──▶ SFTP / API
          [Queue: Complete]
 ```
 
-### Graph Extraction Prompt Template (for local LLM)
+### Hybrid Extraction Process
 
-The worker service sends an extraction prompt to the local Ollama instance. A typical template:
+Each text chunk follows a two-stage extraction process:
+
+1. **spaCy first pass** — Run a supported spaCy model (for example, `en_core_web_sm` or a domain-fine-tuned model) over the chunk to identify and span-mark candidates such as people, organizations, locations, dates, products, and concepts. spaCy supplies deterministic candidate names and coarse types without calling the LLM.
+2. **LLM relation and normalization pass** — Send the original chunk plus the spaCy candidate entities to Ollama. The LLM identifies supported relationships between the candidates, discovers any entities missed by spaCy, and maps names and types to the project's canonical schema.
+3. **Validation and merge** — Validate the JSON response, reject unsupported relation types or source/target references not present in the normalized entity set, merge aliases and duplicate entities, and assign a final confidence score.
+4. **Graph write** — Persist canonical entities and relations to Neo4j. Chunk-level results are merged and deduplicated across the document and across prior documents.
+
+### Graph Extraction Prompt Template (for the local LLM)
+
+The worker sends the extracted text and spaCy first-pass candidates to the local Ollama instance. The LLM must not perform unconstrained entity discovery only: it uses spaCy candidates as anchors and is responsible for relation extraction and schema normalization.
 
 ```
-You are an expert knowledge graph builder. Extract all entities and their relations from this text.
+You are an expert knowledge graph builder. Using the text and candidate entities below:
+1. Extract relations supported by the text.
+2. Normalize entity names and aliases to canonical names.
+3. Map entity and relation types to the allowed schema.
+4. Add entities missed by the first-pass extractor when their type is clear and supported by the text.
+5. Do not invent facts that are not present in the text.
+
 Respond ONLY as JSON in the following schema:
 {
   "entities": [
-    {"name": "...", "type": "Person|Organization|Location|Concept|Event|...", "confidence": 0.0-1.0, "description": "..."}
+    {"name": "canonical name", "aliases": ["..."], "type": "PERSON|ORGANIZATION|LOCATION|CONCEPT|EVENT|PRODUCT|DATE|...", "confidence": 0.0-1.0, "description": "...}
   ],
   "relations": [
-    {"source": "entity_name", "target": "entity_name", "type": "...", "strength": 0.0-1.0, "context": "..."}
+    {"source": "canonical entity name", "target": "canonical entity name", "type": "UPPER_SNAKE_CASE relation type", "strength": 0.0-1.0, "context": "...}
   ]
 }
+
+spaCy first-pass candidates:
+---
+{spaCy_entities_with_spans_and_coarse_types}
+---
 
 Text to process:
 ---
@@ -229,442 +256,66 @@ Text to process:
 ---
 ```
 
-For complex documents, text is chunked by page or ~2000-word windows with overlap. Each chunk's entities/relations are merged and deduplicated in Neo4j.
-
-### Scheduling System
-
-- Workers use `APScheduler` (or cron via systemd/cron) to poll schedules from PostgreSQL
-- Each schedule checks for new files in the share directory (via watch or glob)
-- Creates parse tasks and pushes them to the queue with priority/frequency options
-- Supports one-time, daily, weekly, monthly, and custom cron expressions
+For complex documents, text is chunked by page or ~2000-word windows with overlap. Results are merged by canonical name and aliases, then deduplicated in Neo4j. spaCy provides the low-latency baseline; the LLM call is the smaller, schema-constrained semantic pass for ambiguous entities and relationships.
 
 ---
 
-## 5. RAG Query Pipeline
+## 5. Implementation Phases
 
-When a user submits a natural-language query:
+### 5.1 Phase 1: Core Upload & Parsing
 
-1. **Query Understanding** — Optional LLM call to reformat/enrich the query (entity disambiguation, keyword extraction)
-2. **Vector Retrieval** — Embed the query via Ollama; search pgvector for top-K similar entities/documents
-3. **Graph Traversal** — Use Cypher queries on Neo4j to pull connected subgraph from retrieved anchors (e.g., 1–2 hop neighborhood)
-4. **Context Assembly** — Format the subgraph + text snippets into a prompt with the original query
-5. **LLM Generation** — Send to Ollama `/api/chat` for final answer
-6. **Response Streaming** — SSE or WebSocket back to the frontend
+- **API:** File upload, status, and query endpoints
+- **Worker:** PDF text extraction and parsing
+- **DB:** PostgreSQL schema + Neo4j graph model
+- **Frontend:** Basic upload form + status dashboard
 
-Prompt template:
-```
-You are an expert analyst answering questions from a knowledge graph.
-Use ONLY the facts provided below. If the answer is not fully supported, state that clearly.
+### 5.2 Phase 2: Knowledge Graph & Querying
 
-=== Knowledge Graph Context ===
-{retrieved_triples and text}
+- **API:** Graph query endpoint, schedule management
+- **Worker:** Entity/relation extraction, graph construction
+- **DB:** pg_vector integration for semantic search
+- **Frontend:** Graph explorer, query chat interface
 
-=== Question ===
-{user_query}
-```
+### 5.3 Phase 3: RAG Pipeline & LLM Integration
 
----
+- **API:** Enhanced query endpoint for RAG
+- **Worker:** Ollama LLM integration for query understanding
+- **LLM:** Fine-tuning and prompt engineering
+- **Frontend:** Interactive query builder, results visualization
 
-## 6. Docker Compose Orchestration
+### 5.4 Phase 4: Monitoring, Admin, & Optimization
 
-```yaml
-# docker-compose.yml (top-level)
-services:
-  # ─── Infrastructure ────────────────────────────────
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: kg_platform
-      POSTGRES_USER: kgadmin
-      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
-    volumes:
-      - pg_data:/var/lib/postgresql/data
-      - ./sql/init.sql:/docker-entrypoint-initdb.d/init.sql
-    ports: ["5432:5432"]
-    secrets: [db_password]
-    healthcheck: …
-
-  neo4j:
-    image: neo4j:5.21
-    environment:
-      NEO4J_AUTH: neo4j/kgsecret
-      NEO4LABS_PLUGINS: '["graph-data-science"]'
-    volumes:
-      - neo4j_data:/data
-      - ./conf/neo4j/conf.d/:/var/lib/neo4j/conf/import
-    ports: ["7474:7474", "7687:7687"]
-    healthcheck: …
-
-  redis:
-    image: redis:7-alpine
-    command: redis-server --requirepass ${REDIS_PASSWORD}
-    ports: ["6379:6379"]
-
-  ollama:
-    image: ollama/ollama:latest
-    volumes:
-      - ollama_data:/root/.ollama
-    ports: ["11434:11434"]
-    healthcheck: …
-    # Pre-load model in post-create hook:
-    command: ["ollama", "serve"]
-
-  # ─── Application ───────────────────────────────────
-  api-service:
-    build: ./src/api-service
-    environment:
-      DATABASE_URL: postgresql+asyncpg://kgadmin:${DB_PASSWORD}@postgres:5432/kg_platform
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USER: neo4j
-      NEO4J_PASSWORD: kgsecret
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
-      OLLAMA_URL: http://ollama:11434
-      JWT_SECRET_FILE: /run/secrets/jwt_secret
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-nomic-embed-text}
-    depends_on:
-      postgres: { condition: service_healthy }
-      neo4j:   { condition: service_healthy }
-    ports: ["8000:8000"]
-
-  worker-service:
-    build: ./src/worker-service
-    environment:
-      DATABASE_URL: postgresql+asyncpg://kgadmin:${DB_PASSWORD}@postgres:5432/kg_platform
-      NEO4J_URI: bolt://neo4j:7687
-      NEO4J_USER: neo4j
-      NEO4J_PASSWORD: kgsecret
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
-      OLLAMA_URL: http://ollama:11434
-    depends_on:
-      postgres: { condition: service_healthy }
-      neo4j:   { condition: service_healthy }
-      redis:   { condition: service_healthy }
-      ollama:  { condition: service_healthy }
-
-  sftp-server:
-    build: ./src/fileshare
-    environment:
-      SFTP_USER: ${SFTP_USER:-kguser}
-      SFTP_PASS: ${SFTP_PASS}
-      SFTP_DIR: /app/files
-    volumes:
-      - ./data/shared:/app/files
-    ports: ["2222:2222"]
-
-  # Watch new files in shared dir → enqueue parse tasks
-  sftp-watcher:
-    build: ./src/sftp-watcher
-    environment:
-      SHARE_DIR: /app/files
-      QUEUE_HOST: redis
-      QUEUE_PORT: "6379"
-      QUEUE_PASSWORD: ${REDIS_PASSWORD}
-    volumes:
-      - ./data/shared:/app/files
-
-  nginx:
-    image: nginx:alpine
-    volumes:
-      - ./conf/nginx/conf.d/:/etc/nginx/conf.d/
-      - frontend_dist:/usr/share/nginx/html
-    ports: ["80:80", "443:443"]
-    depends_on: [api-service]
-
-  frontend:
-    build:
-      context: ./src/frontend
-      args:
-        - VITE_API_URL=/api
-    volumes:
-      - frontend_dist:/usr/share/nginx/html
-```
-
-### Secrets Management
-
-All secrets stored in `./secrets/` (gitignored) and mounted as Docker secrets or passed via `.env`:
-
-| Secret       | Generated By              |
-|--------------|---------------------------|
-| `db_password`  | `openssl rand -hex 32`   |
-| `jwt_secret`   | `openssl rand -hex 32`   |
-| `SFTP_PASS`    | Admin-set on first run   |
+- **API:** Admin endpoints for user and task management
+- **Worker:** Performance monitoring, error handling
+- **DB:** Query optimization, indexing strategies
+- **Frontend:** Admin dashboard, usage analytics
 
 ---
 
-## 7. Directory Structure
+## 6. Technology Summary
 
-```
-example_knowledge_graph/
-├── docker-compose.yml
-├── .env.example
-├── .env
-├── .gitignore
-├── secrets/
-│   ├── db_password
-│   └── jwt_secret
-├── conf/
-│   ├── nginx/
-│   │   └── conf.d/
-│   │       └── default.conf
-│   └── neo4j/
-│       └── conf.d/
-│           └── custom.conf
-├── sql/
-│   └── init.sql              # DB migrations (init only)
-│
-├── src/
-│   ├── api-service/
-│   │   ├── main.py
-│   │   ├── requirements.txt
-│   │   ├── dockerfile
-│   │   ├── app/
-│   │   │   ├── __init__.py
-│   │   │   ├── main.py             # FastAPI entry point
-│   │   │   ├── api/                # Route modules
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── auth.py
-│   │   │   │   ├── files.py
-│   │   │   │   ├── graph.py
-│   │   │   │   └── schedules.py
-│   │   │   ├── core/               # Config, deps
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── config.py
-│   │   │   │   └── database.py
-│   │   │   ├── models/             # SQLAlchemy ORM
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── user.py
-│   │   │   │   ├── file.py
-│   │   │   │   └── schedule.py
-│   │   │   ├── services/           # Business logic
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── auth_service.py
-│   │   │   │   ├── file_service.py
-│   │   │   │   ├── graph_service.py
-│   │   │   │   └── rag_service.py
-│   │   │   └── utils/
-│   │   │       ├── __init__.py
-│   │   │       └── pdf_utils.py
-│   │   └── tests/
-│   │       ├── test_auth.py
-│   │       ├── test_files.py
-│   │       └── test_graph.py
-│   │
-│   ├── worker-service/
-│   │   ├── main.py
-│   │   ├── requirements.txt
-│   │   ├── dockerfile
-│   │   ├── app/
-│   │   │   ├── __init__.py
-│   │   │   ├── parser/             # PDF parsing logic
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── text_extractor.py
-│   │   │   │   └── layout_parser.py
-│   │   │   ├── extraction/         # Entity/relation extraction
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── entity_extractor.py
-│   │   │   │   └── llm_prompter.py
-│   │   │   ├── graph_writer/       # Neo4j + pg_vector writes
-│   │   │   │   ├── __init__.py
-│   │   │   │   ├── neo4j_client.py
-│   │   │   │   └── pgvector_client.py
-│   │   │   └── worker/
-│   │   │       ├── __init__.py
-│   │   │       ├── task_queue.py
-│   │   │       └── scheduler.py
-│   │   └── tests/
-│   │       ├── test_parser.py
-│   │       └── test_extraction.py
-│   │
-│   ├── sftp-watcher/              # File-system watcher (new)
-│   │   ├── main.py
-│   │   ├── requirements.txt
-│   │   └── dockerfile
-│   │
-│   ├── frontend/
-│   │   ├── package.json
-│   │   ├── tsconfig.json
-│   │   ├── vite.config.ts
-│   │   ├── index.html
-│   │   ├── src/
-│   │   │   ├── App.tsx
-│   │   │   ├── main.tsx
-│   │   │   ├── components/
-│   │   │   │   ├── UploadPanel.tsx
-│   │   │   │   ├── GraphExplorer.tsx
-│   │   │   │   ├── QueryChat.tsx
-│   │   │   │   └── ScheduleManager.tsx
-│   │   │   ├── hooks/
-│   │   │   │   ├── useAuth.ts
-│   │   │   │   └── useQuerySSE.ts
-│   │   │   ├── lib/
-│   │   │   │   ├── api.ts
-│   │   │   │   └── graph-renderer.ts
-│   │   │   └── stores/
-│   │   │       ├── authStore.ts
-│   │   │       └── graphStore.ts
-│   │   └── Dockerfile
-│   │
-│   └── fileshare/                 # Existing SFTP server (unchanged core)
-│       ├── main.py
-│       ├── requirements.txt
-│       ├── dockerfile
-│       ├── .dockerignore
-│       ├── files/
-│       └── keys/
-│
-├── data/                          # Persistent volumes mount point
-│   └── shared/                    # SFTP share directory
-│
-├── docs/
-│   ├── Plan.md
-│   ├── Tasks.md
-│   └── Architecture.md
-│
-└── Readme.md
-```
+- **Frontend:** React, TypeScript, Vite, Nginx
+- **API Server:**
+  - Python, FastAPI, Uvicorn
+  - PostgreSQL, SQLAlchemy
+  - Redis (for task queuing)
+- **Worker Service:**
+  - Python, Celery (or RQ)
+  - pdfplumber, PyMuPDF, spaCy
+  - sentence-transformers, py2neo
+  - Ollama (for LLM access)
+- **Databases:**
+  - PostgreSQL (with pg_vector)
+  - Neo4j (graph database)
+- **Other:**
+  - Docker, Docker Compose
+  - SFTP (for file transfers)
+  - JWT (for authentication)
+
+| Extraction NLP  | spaCy NER + Ollama relation/schema pass | Fast, deterministic candidate entities plus an LLM for semantic relations and normalization |
 
 ---
 
-## 8. Implementation Phases
+## Architectural Decisions
 
-### Phase 1 — Foundation (Infrastructure & Data Layer)
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| Set up PostgreSQL init SQL | Tables for users, files, parse tasks, schedules | 2 days |
-| Neo4j graph schema & indexes | Node labels, property indexes, full-text index on entity names | 1 day |
-| pg_vector collection setup | `document_vectors` and `entity_vectors` collections with HNSW config | 0.5 day |
-| Docker Compose skeleton | Compose file with postgres, neo4j, redis, ollama services + health checks | 1 day |
-| `.env.example` / secrets setup | Template env vars; instructions for generating secrets | 0.5 day |
-
-### Phase 2 — API Server (Core Backend)
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| FastAPI app scaffold | App factory, middleware (CORS, logging), config via pydantic-settings | 1 day |
-| Auth service | JWT registration/login, password hashing with bcrypt | 1.5 days |
-| File upload endpoints | Multipart upload, validation, metadata persistence, enqueue parse task | 2 days |
-| File listing & status | Query files by user/status; cancellation support | 1 day |
-| Task queue integration | Redis-backed Celery/RQ worker registration & result backend | 1.5 days |
-
-### Phase 3 — Worker Service (PDF → Knowledge Graph)
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| PDF text extraction | pdfplumber + PyMuPDF pipeline; chunking strategy | 2 days |
-| Entity/relation extraction with LLM | Prompt templates, streaming to Ollama, error handling & retries | 3 days |
-| Neo4j graph writer | Upsert logic for entities/relations; transaction batching | 1.5 days |
-| Embedding generation & vector store | sentence-transformers or Ollama `/embeddings`; pg_vector indexing | 2 days |
-| Task result reporting | Update file metadata with extraction counts, status transitions | 0.5 day |
-
-### Phase 4 — Query Service (RAG Pipeline)
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| Vector search integration | Query embedding + pgvector retrieval; top-K selection | 1.5 days |
-| Graph subgraph extraction | Cypher traversal from retrieved anchors; configurable depth/radius | 2 days |
-| Context assembly | Format triples, text chunks, and metadata into prompt | 0.5 day |
-| LLM chat integration | SSE streaming to frontend; timeout & rate limiting | 1.5 days |
-| Graph exploration endpoint | Browse nodes/edges/filters without generating an answer | 1 day |
-
-### Phase 5 — Frontend Dashboard
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| React app scaffold + auth flow | Login/register, JWT token management (httpOnly cookie or localStorage) | 2 days |
-| Upload panel | Drag-and-drop, progress indicators, file list table | 1.5 days |
-| Graph explorer | Cytoscape.js force-directed graph; node/edge click handlers | 3 days |
-| Query chat UI | Message bubbles, streaming response display, history | 2 days |
-| Schedule manager | Table of schedules; CRUD forms with cron input | 1 day |
-| Settings / admin | User management, LLM config panel, health check display | 1.5 days |
-
-### Phase 6 — Scheduling & Integration
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| APScheduler integration in worker | Poll schedules, generate parse tasks for new files | 2 days |
-| SFTP watcher service | watchfiles-based hook to auto-detect new PDFs → enqueue | 1.5 days |
-| Nginx reverse proxy config | Route `/api/*` → api-service, `/*` → frontend; TLS termination | 0.5 day |
-| End-to-end smoke tests | Docker Compose up, upload a test PDF, verify graph creation and query | 2 days |
-
-### Phase 7 — Hardening & Documentation
-
-| Task | Details | Estimate |
-|------|---------|----------|
-| Input validation & rate limiting | File size limits, content-type checks, API rate limiting middleware | 1 day |
-| Error handling & retry logic | Dead-letter queue for failed tasks; exponential backoff | 1.5 days |
-| Logging & monitoring | Structured logs, health endpoints, Prometheus metrics (optional) | 1.5 days |
-| User guide | README, compose setup instructions, first-run wizard, troubleshooting | 2 days |
-| CI/CD pipeline | GitHub Actions for linting, testing, docker build validation | 1 day |
-
----
-
-## 9. Technology Stack Summary
-
-| Layer           | Choice                            | Rationale                              |
-|-----------------|-----------------------------------|----------------------------------------|
-| API framework   | FastAPI (Python 3.12+)            | Async-native, auto OpenAPI docs        |
-| ORM             | SQLAlchemy 2.x + asyncpg          | Async DB access with type safety       |
-| Graph database  | Neo4j 5.x                         | Native graph queries; mature Cypher    |
-| Task queue      | Redis + RQ (or Celery)            | Lightweight, reliable job persistence  |
-| LLM host        | Ollama                            | Zero-config local model serving        |
-| PDF parsing     | pdfplumber + PyMuPDF              | Layout-aware extraction; metadata      |
-| Extraction NLP  | spaCy + flare-architect or LLM prompt | Hybrid: NLP pipelines for speed, LLM for complex reasoning |
-| Embeddings      | sentence-transformers (nomic-embed-text) or Ollama built-in models | Open-weight, local, no API dependency |
-| Auth            | python-jose + passlib (bcrypt)    | Stateless JWT; bcrypt password hashing  |
-| Frontend        | React 18 + TypeScript + Vite      | Modern, fast dev experience             |
-| Graph viz       | Cytoscape.js                      | Force-directed rendering with plugins   |
-| SSE streaming   | sse-starlette                     | Native async SSE for query results     |
-| Reverse proxy   | Nginx                             | Static serving, routing, TLS           |
-| Containerization| Docker Compose                    | Single-command orchestration            |
-
----
-
-## 10. Security Considerations
-
-1. **All services communicate over Docker internal network** — no unnecessary port exposure to host.
-2. **Secrets via Docker secrets or `.env` file** (gitignored) — never in environment variables at build time.
-3. **PDF validation** — validate magic bytes (`%PDF`), size limits, and use `pdfplumber`'s built-in sanitization before processing to prevent malicious payloads.
-4. **SFTP server** — read-only root with chroot-like containment via the existing `ReadOnlySFTPServer`; SSH host key auto-generation.
-5. **JWT tokens** — httpOnly cookies for the frontend; short expiration (15 min) with refresh tokens.
-6. **Neo4j auth** — enabled in production; at minimum, password-protected bolt and HTTP endpoints.
-7. **Ollama model access control** — restrict to authorized models only; prevent prompt injection by sanitizing user inputs before embedding generation.
-8. **CORS policies** — configured explicitly for the frontend origin only.
-
----
-
-## 11. Operational Notes
-
-### Hardware Requirements (minimum)
-
-| Resource     | Minimum      | Recommended    |
-|--------------|-------------|----------------|
-| CPU          | 4 cores      | 8+ cores       |
-| RAM          | 8 GB         | 16–32 GB       |
-| Disk         | 20 GB        | 50+ GB (SSD)   |
-
-Ollama's memory needs depend on model size: a 7B model needs ~4 GB VRAM, while 70B needs ~40 GB.
-
-### Scaling Considerations
-
-- **Workers**: Add more `worker-service` replicas; Redis queue handles distribution automatically.
-- **API server**: Multiple replicas behind Nginx; stateless design (sessions in JWT, not memory).
-- **Neo4j**: Upgrades to Enterprise cluster if write volume exceeds a single instance's throughput.
-
-### Backup Strategy
-
-| Asset         | Backup Approach                      |
-|---------------|--------------------------------------|
-| PostgreSQL    | `pg_dump` cron job → object storage  |
-| Neo4j         | `neo4j-admin backup` or APOC graph export |
-| Shared files  | Existing SFTP share — replicate via rsync |
-
----
-
-## 12. Open Questions & Decisions Needed
-
-1. **Entity extraction approach** — Use a pre-trained NLP pipeline (spaCy + flare) for speed, or rely entirely on the local LLM for accuracy? Hybrid approach recommended: spaCy for named-entity recognition as a first pass, LLM for relation extraction and schema normalization.
-2. **Vector store choice** — `pgvector`
-3. **Auth model** — Open registration (users self-sign up) vs. admin-provisioned accounts only? Admin-controlled default with an "open mode" toggle.
-4. **Multi-tenancy** — Should users have isolated knowledge graphs? Phase 1 supports single tenant; schema adds `tenant_id` for future multi-tenancy.
-5. **Model management** — How will models be updated/reloaded in Ollama? Admin API via `curl` or a dedicated admin UI endpoint?
+1. **Entity extraction approach** — Decided: use spaCy named-entity recognition for the first pass and the local LLM for relation extraction and schema normalization. spaCy candidates reduce LLM cost and provide stable anchors; Ollama resolves relationships, canonical names, types, and aliases.

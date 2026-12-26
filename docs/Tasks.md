@@ -38,10 +38,10 @@
 ## Phase 2: API Server (Core Backend)
 
 ### Task 2.1: FastAPI app scaffold
-- [ ] `task-2-1-1` Create `/src/api-service/app/__init__.py` with app factory
-- [ ] `task-2-1-2` Create `/src/api-service/app/core/config.py` (env vars)
-- [ ] `task-2-1-3` Create `/src/api-service/app/core/database.py` (async SQLAlchemy engine & session)
-- [ ] `task-2-1-4` Add middleware: CORS, request logging (structlog), exception handler
+- [X] `task-2-1-1` Create `/src/api-service/app/__init__.py` with app factory
+- [X] `task-2-1-2` Create `/src/api-service/app/core/config.py` (env vars)
+- [X] `task-2-1-3` Create `/src/api-service/app/core/database.py` (async SQLAlchemy engine & session)
+- [X] `task-2-1-4` Add middleware: CORS, request logging (structlog), exception handler
 - [ ] `task-2-1-5` Write FastAPI main entry at `/src/api-service/app/main.py` with /health endpoint
 
 ### Task 2.2: Auth service
@@ -80,18 +80,22 @@
 - [ ] `task-3-1-4` Implement text chunking strategy (~2000 words with overlap)
 - [ ] `task-3-1-5` Write tests `/src/worker-service/tests/test_parser.py`
 
-### Task 3.2: Entity/relation extraction
+### Task 3.2: Hybrid entity/relation extraction
 - [ ] `task-3-2-1` Create `/src/worker-service/app/extraction/__init__.py`
-- [ ] `task-3-2-2` Create `/src/worker-service/app/extraction/entity_extractor.py` (spaCy NER pre-filter + LLM relation extraction)
-- [ ] `task-3-2-3` Create `/src/worker-service/app/extraction/llm_prompter.py` (template management, JSON validation, retry logic)
-- [ ] `task-3-2-4` Add error handling: exponential backoff on Ollama API failures
-- [ ] `task-3-2-5` Write tests `/src/worker-service/tests/test_extraction.py`
+- [ ] `task-3-2-2` Create `/src/worker-service/app/extraction/spacy_entity_extractor.py` (load the configured spaCy model and return span, name, coarse type, and confidence candidates)
+- [ ] `task-3-2-3` Create `/src/worker-service/app/extraction/llm_relation_normalizer.py` (send text plus spaCy candidates to Ollama for relation extraction and canonical schema normalization)
+- [ ] `task-3-2-4` Implement prompt and JSON contract for canonical entities, aliases, allowed entity/relation types, strengths, context, and descriptions
+- [ ] `task-3-2-5` Validate LLM output: reject unsupported types, unresolved source/target names, and malformed JSON; merge aliases and normalize names
+- [ ] `task-3-2-6` Merge chunk-level entity/relation results, deduplicate across overlapping chunks, and preserve source context
+- [ ] `task-3-2-7` Add exponential backoff and jitter for Ollama API failures
+- [ ] `task-3-2-8` Write tests `/src/worker-service/tests/test_extraction.py` for spaCy candidates, normalized relations, invalid JSON/types, aliases, and retries
 
 ### Task 3.3: Neo4j graph writer
 - [ ] `task-3-3-1` Create `/src/worker-service/app/graph_writer/__init__.py`
-- [ ] `task-3-3-2` Create `/src/worker-service/app/graph_writer/neo4j_client.py` (upsert entities, upsert relations, batch transactions)
-- [ ] `task-3-3-3` Implement merge logic: IF NOT MATCH → CREATE, ELSE SET updated_at
-- [ ] `task-3-3-4` Add transaction batching for bulk writes (>100 ops/batch)
+- [ ] `task-3-3-2` Create `/src/worker-service/app/graph_writer/neo4j_client.py` (upsert canonical entities, upsert normalized relations, batch transactions)
+- [ ] `task-3-3-3` Implement merge logic using Entity.name+Entity.type: create missing entities or update canonical metadata and alias information
+- [ ] `task-3-3-4` Merge relations by source, target, and normalized relation type without overwriting source text context
+- [ ] `task-3-3-5` Add transaction batching for bulk writes (>100 ops/batch)
 
 ### Task 3.4: Embedding generation & vector store
 - [ ] `task-3-4-1` Create `/src/worker-service/app/graph_writer/pgvector_client.py` (connection, create_collection if missing, upsert vectors)
@@ -102,11 +106,11 @@
 - [ ] `task-3-5-1` Create `/src/worker-service/app/worker/__init__.py`
 - [ ] `task-3-5-2` Create `/src/worker-service/app/worker/task_queue.py` (consume from Redis, handle job lifecycle)
 - [ ] `task-3-5-3` Implement status transitions: pending → processing → complete/error
-- [ ] `task-3-5-4` Update file metadata with extraction counts on completion
+- [ ] `task-3-5-4` Update file metadata with spaCy candidate count, canonical entity count, relation count, and merge/deduplication counts on completion
 
 ### Task 3.6: Worker requirements & Dockerfile
-- [ ] `task-3-6-1` Create `/src/worker-service/requirements.txt` (rq/celery, pdfplumber, PyMuPDF, spacy, flare-architect, sentence-transformers, py2neo, pgvector-client, ollama)
-- [ ] `task-3-6-2` Create `/src/worker-service/dockerfile` (python:3.12-slim base with libmagic for file detection)
+- [ ] `task-3-6-1` Create `/src/worker-service/requirements.txt` (rq/celery, pdfplumber, PyMuPDF, spacy, sentence-transformers, py2neo, pgvector-client, ollama)
+- [ ] `task-3-6-2` Create `/src/worker-service/dockerfile` (python:3.12-slim base with libmagic for file detection; download/configure the selected spaCy NER model)
 - [ ] `task-3-6-3` Add `.dockerignore` for worker-service
 
 ---
