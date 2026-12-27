@@ -42,14 +42,14 @@
 - [X] `task-2-1-2` Create `/src/api-service/app/core/config.py` (env vars)
 - [X] `task-2-1-3` Create `/src/api-service/app/core/database.py` (async SQLAlchemy engine & session)
 - [X] `task-2-1-4` Add middleware: CORS, request logging (structlog), exception handler
-- [ ] `task-2-1-5` Write FastAPI main entry at `/src/api-service/app/main.py` with /health endpoint
+- [X] `task-2-1-5` Write FastAPI main entry at `/src/api-service/app/main.py` with /health endpoint
 
 ### Task 2.2: Auth service
-- [ ] `task-2-2-1` Create `/src/api-service/app/models/user.py` (SQLAlchemy ORM for users table)
-- [ ] `task-2-2-2` Create `/src/api-service/app/services/auth_service.py` (JWT generation/validation, bcrypt hashing)
-- [ ] `task-2-2-3` Create `/src/api-service/app/api/auth.py` routes: /api/auth/login, /api/auth/register
-- [ ] `task-2-2-4` Create Pydantic schemas: UserCreate, UserLogin, TokenResponse
-- [ ] `task-2-2-5` Write tests `/src/api-service/tests/test_auth.py`
+- [X] `task-2-2-1` Create `/src/api-service/app/models/user.py` (SQLAlchemy ORM for users table)
+- [X] `task-2-2-2` Create `/src/api-service/app/services/auth_service.py` (JWT generation/validation, bcrypt hashing)
+- [X] `task-2-2-3` Create `/src/api-service/app/api/auth.py` routes: /api/auth/login, /api/auth/register
+- [X] `task-2-2-4` Create Pydantic schemas: UserCreate, UserLogin, TokenResponse
+- [X] `task-2-2-5` Write tests `/src/api-service/tests/test_auth.py`
 
 ### Task 2.3: File upload endpoints
 - [ ] `task-2-3-1` Create `/src/api-service/app/models/file.py` (SQLAlchemy ORM for files table)

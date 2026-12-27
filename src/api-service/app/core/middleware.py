@@ -87,9 +87,13 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Serialize FastAPI/Pydantic validation errors consistently."""
     request_id = request.headers.get("X-Request-ID")
+    details = [
+        {key: value for key, value in error.items() if key not in {"ctx", "url"}}
+        for error in exc.errors()
+    ]
     return JSONResponse(
         status_code=422,
-        content={"error": "validation_error", "detail": exc.errors(), "request_id": request_id},
+        content={"error": "validation_error", "detail": details, "request_id": request_id},
     )
 
 
